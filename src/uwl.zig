@@ -190,6 +190,10 @@ pub const Module = struct {
         return .{ .handle = h.? };
     }
 
+    /// Free the module. Call it once: the `Module` is invalid afterwards, and a
+    /// second `deinit` or any call through it is illegal (Zig's `deinit`
+    /// contract — `handle` is set to `undefined`, which a Debug build catches).
+    /// A module from `uwl.c`'s singleton or pool is owned there: never deinit it.
     pub fn deinit(self: *Module) void {
         c.uwl_free(self.handle);
         self.handle = undefined;

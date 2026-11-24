@@ -74,6 +74,7 @@ let topics: string[] | null = null;
 try {
   const r = await fetch(`https://api.github.com/repos/${slug}`, {
     headers: { Accept: "application/vnd.github+json", "User-Agent": "universalWasmLoader-zig-publish" },
+    signal: AbortSignal.timeout(30_000), // request to last byte (review HD4)
   });
   if (r.ok) topics = ((await r.json()) as { topics?: string[] }).topics ?? [];
   else console.log(`(GitHub answered HTTP ${r.status} for ${slug}; topics unknown)`);

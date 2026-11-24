@@ -10,9 +10,10 @@ fn adder(m: uwl.Module, a: i32, b: i32) !i32 {
 }
 
 pub fn main() !void {
-    var m = uwl.Module.import("tests/math_50.wasm") catch {
-        std.debug.print("load failed: {s}\n", .{uwl.c.uwl_last_error()});
-        return;
+    var m = uwl.Module.import("tests/math_50.wasm") catch |err| {
+        // The loader's message is in uwl.lastError(); returning the error exits non-zero.
+        std.debug.print("load failed: {s}\n", .{uwl.lastError()});
+        return err;
     };
     defer m.deinit();
 

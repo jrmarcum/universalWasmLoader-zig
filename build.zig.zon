@@ -12,5 +12,15 @@
         "README.md",
         "LICENSE",
     },
-    .dependencies = .{},
+    .dependencies = .{
+        // [win-x64] The wasmtime C API SDK (Apache-2.0 WITH LLVM-exception), the
+        // release zip pinned by its package hash: Zig fetches and verifies it for
+        // every build, this repo's and a consumer's. Lazy: fetched when build.zig
+        // asks for it.
+        .wasmtime_c_api = .{
+            .url = "https://github.com/bytecodealliance/wasmtime/releases/download/v45.0.2/wasmtime-v45.0.2-x86_64-mingw-c-api.zip",
+            .hash = "N-V-__8AADPGVQaPhwwUBbqQc5ztbmcwCH_CAupDnbo1a-ta",
+            .lazy = true,
+        },
+    },
 }

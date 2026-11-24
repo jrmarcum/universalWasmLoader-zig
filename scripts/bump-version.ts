@@ -1,6 +1,7 @@
 // Bump the project version in build.zig.zon (the single source of truth).
 import { readFileSync, writeFileSync } from "node:fs";
 import {
+  CAPTURE_TIMEOUT_MS,
   die,
   help,
   readVersion,
@@ -122,15 +123,30 @@ if (doCommit && !dryRun && statusShort()) {
 }
 
 // --- Apply ------------------------------------------------------------------
+const original = readFileSync(ZON, "utf8");
 if (!dryRun) {
   // Replace only the .version value, preserving formatting.
-  writeFileSync(ZON, readFileSync(ZON, "utf8").replace(VERSION_RE, `$1${next}$3`));
+  writeFileSync(ZON, original.replace(VERSION_RE, `$1${next}$3`));
 }
 console.log(`+ set .version = "${next}" in ${ZON}`);
 
 if (doCommit) {
-  run(["git", "add", ZON]);
-  run(["git", "commit", "-m", `bump to v${next}`]);
+  if (dryRun) {
+    run(["git", "add", ZON]);
+    run(["git", "commit", "-m", `bump to v${next}`]);
+  } else {
+    // A failed add / commit (a hook, signing, a lock) must not leave the tree
+    // half-bumped (review HD10): restore build.zig.zon exactly and unstage it.
+    for (const cmd of [["git", "add", ZON], ["git", "commit", "-m", `bump to v${next}`]]) {
+      console.log(`+ ${cmd.join(" ")}`);
+      const r = Bun.spawnSync({ cmd, stdio: ["inherit", "inherit", "inherit"], timeout: CAPTURE_TIMEOUT_MS });
+      if (r.exitCode !== 0) {
+        writeFileSync(ZON, original);
+        Bun.spawnSync({ cmd: ["git", "reset", "-q", "--", ZON], timeout: CAPTURE_TIMEOUT_MS });
+        die(`'${cmd.join(" ")}' failed (${r.signalCode ?? `exit ${r.exitCode}`}); ${ZON} restored to ${cur}, nothing committed.`);
+      }
+    }
+  }
 }
 
 console.log(`Done: ${next}`);

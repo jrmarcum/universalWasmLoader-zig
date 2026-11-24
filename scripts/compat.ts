@@ -14,7 +14,7 @@
 // its exit code.
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { die, help, readVersion, ROOT } from "./_lib.ts";
+import { CAPTURE_TIMEOUT_MS, die, EXEC_TIMEOUT_MS, help, readVersion, ROOT } from "./_lib.ts";
 import { diffSurface, generate, parse, readSnapshot, SNAPSHOT, type Surface } from "./surface.ts";
 
 export type Level = "patch" | "minor" | "major";
@@ -66,7 +66,8 @@ export function floorOf(prev: Surface, next: Surface): { floor: Level; reasons: 
 }
 
 export function git(args: string[]): string {
-  const p = Bun.spawnSync(["git", ...args], { cwd: ROOT, stdout: "pipe", stderr: "pipe" });
+  const p = Bun.spawnSync(["git", ...args], { cwd: ROOT, stdout: "pipe", stderr: "pipe", timeout: CAPTURE_TIMEOUT_MS });
+  if (p.signalCode) throw new Error(`git ${args.join(" ")} timed out after ${CAPTURE_TIMEOUT_MS / 1000} s`);
   if (p.exitCode !== 0) throw new Error(`git ${args.join(" ")} failed: ${p.stderr.toString().trim()}`);
   return p.stdout.toString();
 }
@@ -86,9 +87,11 @@ const COMPAT = join(ROOT, ".compat");
 function extract(tag: string, paths: string[]): void {
   rmSync(COMPAT, { recursive: true, force: true });
   mkdirSync(COMPAT, { recursive: true });
-  const tar = Bun.spawnSync(["git", "archive", "--format=tar", "-o", ".compat/tag.tar", tag, ...paths], { cwd: ROOT, stderr: "pipe" });
+  const tar = Bun.spawnSync(["git", "archive", "--format=tar", "-o", ".compat/tag.tar", tag, ...paths], { cwd: ROOT, stderr: "pipe", timeout: CAPTURE_TIMEOUT_MS });
+  if (tar.signalCode) throw new Error(`git archive ${tag} timed out after ${CAPTURE_TIMEOUT_MS / 1000} s`);
   if (tar.exitCode !== 0) throw new Error(`git archive ${tag} ${paths.join(" ")} failed: ${tar.stderr.toString().trim()}`);
-  const x = Bun.spawnSync(["tar", "-xf", "tag.tar"], { cwd: COMPAT, stderr: "pipe" });
+  const x = Bun.spawnSync(["tar", "-xf", "tag.tar"], { cwd: COMPAT, stderr: "pipe", timeout: CAPTURE_TIMEOUT_MS });
+  if (x.signalCode) throw new Error(`tar -xf timed out after ${CAPTURE_TIMEOUT_MS / 1000} s`);
   if (x.exitCode !== 0) throw new Error(`tar -xf failed: ${x.stderr.toString().trim()}`);
 }
 
@@ -139,9 +142,11 @@ export function previousTests(tag: string, keep = false): TestResult {
     extract(tag, ["tests"]);
     const run = Bun.spawnSync(
       ["zig", "build", "test", "-Dtest-root=.compat/tests/uwl_test.zig", "-Dtest-cwd=.compat"],
-      { cwd: ROOT, stdout: "pipe", stderr: "pipe" },
+      { cwd: ROOT, stdout: "pipe", stderr: "pipe", timeout: EXEC_TIMEOUT_MS },
     );
-    const output = run.stdout.toString() + run.stderr.toString();
+    const output = run.stdout.toString() + run.stderr.toString() +
+      (run.signalCode ? `
+(the previous tag's zig build test timed out after ${EXEC_TIMEOUT_MS / 1000} s)` : "");
     const all = output.match(/All (\d+) tests passed\./);
     const some = output.match(/(\d+) passed; \d+ skipped; (\d+) failed\./);
     const passed = all ? Number(all[1]) : some ? Number(some[1]) : 0;

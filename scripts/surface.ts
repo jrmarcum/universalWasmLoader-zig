@@ -8,7 +8,7 @@
 // SPEC version the vendored header's leading comment states, exactly once.
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { die, help, ROOT } from "./_lib.ts";
+import { die, EXEC_TIMEOUT_MS, help, ROOT } from "./_lib.ts";
 
 export const HEADER = "src/universal_wasm_loader.h";
 export const SNAPSHOT = "api-surface.txt";
@@ -57,7 +57,8 @@ export function serialize(s: Surface): string {
 
 /** Run `zig build surface` (optionally against another source dir) and parse it. */
 export function generate(srcDir = "src", header = readFileSync(join(ROOT, HEADER), "utf8")): Surface {
-  const p = Bun.spawnSync(["zig", "build", "surface", `-Dsrc=${srcDir}`], { cwd: ROOT, stdout: "pipe", stderr: "pipe" });
+  const p = Bun.spawnSync(["zig", "build", "surface", `-Dsrc=${srcDir}`], { cwd: ROOT, stdout: "pipe", stderr: "pipe", timeout: EXEC_TIMEOUT_MS });
+  if (p.signalCode) throw new Error(`zig build surface -Dsrc=${srcDir} timed out after ${EXEC_TIMEOUT_MS / 1000} s`);
   if (p.exitCode !== 0) throw new Error(`zig build surface -Dsrc=${srcDir} failed:\n${p.stderr.toString()}`);
   const lines = p.stdout.toString().replace(/\r\n/g, "\n").split("\n").filter((l) => l !== "");
   if (lines.length === 0) throw new Error("zig build surface printed nothing");

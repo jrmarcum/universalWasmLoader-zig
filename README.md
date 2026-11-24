@@ -10,6 +10,9 @@ returns, version pinning) live **once**, in the C loader. This repo is a thin,
 zero-duplication wrapper over it — built on the
 [wasmtime C API](https://docs.wasmtime.dev/c-api/).
 
+**Platform: Windows x86_64 only** (`win-x64`). The build links the wasmtime C API
+SDK for `x86_64-mingw`; macOS, Linux and arm64 are not supported yet.
+
 ## Quick start
 
 ```zig
@@ -50,12 +53,32 @@ export and `half(2.5)` on an `f32` one are refused, naming the parameter. Write
 `m.call(f32, "half", .{@as(f32, 2.5)})`. A tested contract (`zig build test`,
 the two "limitation" tests), not an accident.
 
-## Build & run
+## Using it from your project
 
 ```sh
-bun scripts/fetch-wasmtime.ts   # downloads the wasmtime C API SDK into vendor/ (gitignored)
+zig fetch --save https://github.com/synapticforge1/universalWasmLoader-zig/archive/refs/tags/v<version>.tar.gz
+```
+
+```zig
+// build.zig
+const uwl_dep = b.dependency("universal_wasm_loader", .{ .target = target, .optimize = optimize });
+exe.root_module.addImport("uwl", uwl_dep.module("uwl"));
+// Your executable needs wasmtime.dll at run time; install it beside it,
+// with wasmtime's licence (Apache-2.0 WITH LLVM-exception), which must
+// travel with the DLL wherever you distribute it.
+b.getInstallStep().dependOn(&b.addInstallBinFile(uwl_dep.namedLazyPath("wasmtime.dll"), "wasmtime.dll").step);
+b.getInstallStep().dependOn(&b.addInstallFile(uwl_dep.namedLazyPath("wasmtime-LICENSE"), "wasmtime-LICENSE").step);
+```
+
+The wasmtime C API SDK is a package dependency of this one (`build.zig.zon`,
+pinned by Zig's package hash), so Zig fetches and verifies it for you.
+
+## Build & run (this repository)
+
+```sh
 zig build run                   # builds and runs examples/adder.zig
 zig build test                  # the reference test suite over tests/
+bun scripts/consumer-check.ts   # builds and runs a fresh consumer of the package
 ```
 
 `zig build run` prints:
@@ -82,7 +105,8 @@ square(5) = 25
   `i32`/`i64`/`f32`/`f64`/`bool`/`void`. `args` is a tuple, e.g. `.{ 3, 4 }`.
 - `m.callStr(allocator, name, args) ![]u8` — call a string-returning export; the
   result is owned by the caller (`allocator.free`).
-- `m.deinit()` — free the module.
+- `m.deinit()` — free the module. Call it once: the `Module` is invalid
+  afterwards (Zig's usual `deinit` contract; a Debug build panics on reuse).
 - `uwl.lastError() []const u8` — the loader's message for this thread's last
   failed call (`""` after a success).
 
@@ -114,20 +138,37 @@ instance pool live there).
 The binding compiles the loader (`src/uwl_impl.c`) and links the wasmtime
 **import library** (`libwasmtime.dll.a` + `wasmtime.dll`). The static archive is
 intentionally not used: it pulls in the Rust std unwinder (`_Unwind_*`), which
-Zig's `lld` does not provide. `zig build` ships `wasmtime.dll` next to the binary.
+Zig's `lld` does not provide. Your executable loads `wasmtime.dll` at run time:
+install it beside the executable (see "Using it from your project"); in this
+repository `zig build run` copies it to the repo root.
+
+## Behaviour to know
+
+- **A module runs with no time or memory limit.** A guest that loops forever
+  never returns, and `memory.grow` may take gigabytes; load only modules you
+  trust to be well-behaved.
+- **A guest's stdout and stderr are your process's.** The loader's WASI context
+  inherits them (nothing else: no environment, no files, no arguments, no
+  stdin), so a guest can write into your output — do not run untrusted modules
+  in a process whose stdout is a protocol channel.
+- **Paths:** the `.wasm` suffix that finds the companion `.wit` is
+  case-sensitive (`X.WASM` loads as raw exports even if `X.wit` is beside it),
+  and a path with non-ASCII characters is not opened on Windows.
 
 ## Requirements & notes
 
 - **Zig 0.17.1+** (the build uses Zig 0.17's `addTranslateC` for the C header,
-  so Zig 0.16 no longer builds it), and a vendored wasmtime SDK (via `bun scripts/fetch-wasmtime.ts`;
-  the repo's scripts need only [Bun](https://bun.sh)).
+  so Zig 0.16 no longer builds it). The wasmtime SDK comes as a package
+  dependency; this repository's scripts need only [Bun](https://bun.sh).
 - The vendored C loader header lives at `src/universal_wasm_loader.h`; keep it in
   sync with the upstream [`universalWasmLoader-c`](https://github.com/synapticforge1/universalWasmLoader-c)
   release you target.
 - **Filesystem caveat:** on some non-NTFS volumes (e.g. drives that "do not
   record ownership"), Zig's build runner can fail a *warm-cache* build with a
-  bare `error: Unexpected`. Workaround: `rm -rf .zig-cache` before building, or
-  build on an NTFS volume. A cold-cache `zig build run` is reliable.
+  bare `error: Unexpected`, and Zig 0.17 cannot rename a fetched package into
+  the project's `zig-pkg/` (`failed to rename temporary directory … Unexpected`).
+  Workaround: point `ZIG_LOCAL_CACHE_DIR` and `ZIG_LOCAL_PKG_DIR` at folders on
+  an NTFS volume, or build on an NTFS volume.
 
 ## Versioning & breaking changes
 
@@ -145,6 +186,15 @@ Removals are deprecated for at least one minor release first and listed below.
 | 2.0.0 | SPEC 4.0.0, from C loader 2.0.0: only an absent `.wit` is raw; a `.wit` must parse strictly; every WIT import needs a callback and its return kind is checked; typed-call arguments are checked, never coerced — an `i64` is no longer narrowed to `s32`, nor an integer widened to `f64`; `call(T, …)` refuses a result of another kind. | Pass `i32` for `s32` and `f64` (or a float literal, `4.0`) for `f64`; load modules with imports through `importWith`; read `uwl.lastError()` for the reason. |
 | 2.0.0 | Requires Zig 0.17.1 (`@cImport` is gone; the header is translated by `build.zig`). | Build with Zig 0.17.1. |
 
+## Privacy
+
+The library collects and sends nothing: no telemetry, no update check, no
+network access at run time. It reads only the `.wasm` / `.wit` files you load,
+writes no files, and keeps `lastError()` messages (which can name your paths
+and values) in your process only. The one download is the wasmtime SDK, which
+Zig fetches at build time as a package dependency.
+
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE). The wasmtime C API is Apache-2.0 WITH
+LLVM-exception; ship its `LICENSE` with `wasmtime.dll` (see above).

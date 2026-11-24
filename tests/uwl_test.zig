@@ -141,6 +141,70 @@ test "a missing file is ImportFailed" {
     try std.testing.expectError(error.ImportFailed, uwl.Module.import("tests/no_such_module.wasm"));
 }
 
+// ── SPEC § 8 "Instance lifecycle" (review B2, 2026-11-24) ─────────────────────
+// The singleton and the pool are surface through the raw `uwl.c` layer; these
+// prove they link and behave under this build.
+
+test "lifecycle: the singleton returns the same instance twice" {
+    const s = uwl.c.uwl_singleton_new("tests/math_50.wasm", null, 0) orelse return error.TestUnexpectedResult;
+    defer uwl.c.uwl_singleton_free(s);
+    var err: [*c]u8 = null;
+    const first = uwl.c.uwl_singleton_get(s, &err) orelse {
+        std.debug.print("singleton_get: {s}\n", .{err});
+        return error.TestUnexpectedResult;
+    };
+    const second = uwl.c.uwl_singleton_get(s, &err) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(first, second);
+    // Owned by the singleton: call through it, never deinit it.
+    const m: uwl.Module = .{ .handle = first };
+    try std.testing.expectEqual(@as(i32, 7), try m.call(i32, "add", .{ 3, 4 }));
+}
+
+test "lifecycle: a pooled instance returns the right result" {
+    var err: [*c]u8 = null;
+    const p = uwl.c.uwl_pool_new("tests/math_50.wasm", null, 0, 2, &err) orelse {
+        std.debug.print("pool_new: {s}\n", .{err});
+        return error.TestUnexpectedResult;
+    };
+    defer uwl.c.uwl_pool_free(p);
+    try std.testing.expectEqual(@as(usize, 2), uwl.c.uwl_pool_size(p));
+    try std.testing.expectEqual(@as(usize, 2), uwl.c.uwl_pool_available(p));
+    const h = uwl.c.uwl_pool_acquire(p, &err) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(@as(usize, 1), uwl.c.uwl_pool_available(p));
+    const m: uwl.Module = .{ .handle = h };
+    try std.testing.expectEqual(@as(i32, 25), try m.call(i32, "square", .{5}));
+    uwl.c.uwl_pool_release(p, h);
+    try std.testing.expectEqual(@as(usize, 2), uwl.c.uwl_pool_available(p));
+}
+
+fn pooledAdd(m: uwl.Module, a: i32, b: i32, out: *i32) void {
+    out.* = m.call(i32, "add", .{ a, b }) catch -1;
+}
+
+test "lifecycle: a size-2 pool serves two concurrent runs" {
+    var err: [*c]u8 = null;
+    const p = uwl.c.uwl_pool_new("tests/math_50.wasm", null, 0, 2, &err) orelse return error.TestUnexpectedResult;
+    defer uwl.c.uwl_pool_free(p);
+    // The C pool is not internally synchronized (its doc): acquire and release
+    // here, on one thread; the two RUNS are concurrent.
+    const a = uwl.c.uwl_pool_acquire(p, &err) orelse return error.TestUnexpectedResult;
+    const b = uwl.c.uwl_pool_acquire(p, &err) orelse return error.TestUnexpectedResult;
+    try std.testing.expect(a != b);
+    try std.testing.expect(uwl.c.uwl_pool_acquire(p, &err) == null); // exhausted: refused, named
+    if (err != null) uwl.c.uwl_string_free(err);
+    var ra: i32 = 0;
+    var rb: i32 = 0;
+    const ta = try std.Thread.spawn(.{}, pooledAdd, .{ uwl.Module{ .handle = a }, 3, 4, &ra });
+    const tb = try std.Thread.spawn(.{}, pooledAdd, .{ uwl.Module{ .handle = b }, 10, 20, &rb });
+    ta.join();
+    tb.join();
+    try std.testing.expectEqual(@as(i32, 7), ra);
+    try std.testing.expectEqual(@as(i32, 30), rb);
+    uwl.c.uwl_pool_release(p, a);
+    uwl.c.uwl_pool_release(p, b);
+    try std.testing.expectEqual(@as(usize, 2), uwl.c.uwl_pool_available(p));
+}
+
 test "an unknown export is CallFailed" {
     var m = try uwl.Module.import("tests/math_50.wasm");
     defer m.deinit();
@@ -179,6 +243,26 @@ fn expectNotNamed(needle: []const u8) !void {
         std.debug.print("lastError() = \"{s}\"\n  must not name: \"{s}\"\n", .{ uwl.lastError(), needle });
         return error.TestUnexpectedResult;
     }
+}
+
+// Scratch files live in a folder of their own per run, `tests/.scratch-<pid>/`
+// (review HD9): two runs in one tree never collide, and a killed run's leftovers
+// (gitignored) never break the next one. The last test removes the folder.
+var scratch_buf: [64]u8 = undefined;
+var scratch_dir: ?[]const u8 = null;
+
+fn scratchDir() ![]const u8 {
+    if (scratch_dir) |d| return d;
+    const id: u64 = if (@import("builtin").os.tag == .windows) std.os.windows.GetCurrentProcessId() else std.testing.random_seed;
+    const d = try std.fmt.bufPrint(&scratch_buf, "tests/.scratch-{d}", .{id});
+    try cwd().createDirPath(io, d);
+    scratch_dir = d;
+    return d;
+}
+
+/// `tests/.scratch-<pid>/<name>`, NUL-terminated for `Module.import`.
+fn sp(comptime name: []const u8) ![:0]const u8 {
+    return std.fmt.allocPrintSentinel(std.heap.page_allocator, "{s}/" ++ name, .{try scratchDir()}, 0);
 }
 
 fn writeScratch(path: []const u8, data: []const u8) !void {
@@ -242,7 +326,7 @@ test "refusal: envAdd returning another kind fails combine(10, 7), naming callba
 }
 
 test "refusal: an import with a string result fails the load, before the .wasm is read" {
-    const wit = "tests/strres_imports.wit";
+    const wit = try sp("strres_imports.wit");
     try writeScratch(wit,
         \\world imports-50 {
         \\  import env-mul: func(p0: f64, p1: f64) -> string;
@@ -253,7 +337,7 @@ test "refusal: an import with a string result fails the load, before the .wasm i
     );
     defer removeScratch(wit);
     // No tests/strres_imports.wasm exists: the refusal must come from the .wit.
-    try std.testing.expectError(error.ImportFailed, uwl.Module.importWith("tests/strres_imports.wasm", &both_callbacks));
+    try std.testing.expectError(error.ImportFailed, uwl.Module.importWith(try sp("strres_imports.wasm"), &both_callbacks));
     try expectNames(&.{ "envMul", "string" });
     try expectNotNamed("failed to read");
 }
@@ -302,8 +386,8 @@ test "refusal: a result of another kind is WrongResultType, never a zero (S8)" {
 }
 
 test "refusal: a .wit that does not parse fails the load, naming the .wit and the fault" {
-    const wasm = "tests/bad_math.wasm";
-    const wit = "tests/bad_math.wit";
+    const wasm = try sp("bad_math.wasm");
+    const wit = try sp("bad_math.wit");
     try writeScratch(wasm, @embedFile("math_50.wasm"));
     defer removeScratch(wasm);
     defer removeScratch(wit);
@@ -331,8 +415,8 @@ test "refusal: a .wit that does not parse fails the load, naming the .wit and th
 }
 
 test "refusal: only an ABSENT .wit is raw; an unreadable one fails the load" {
-    const wasm = "tests/dir_math.wasm";
-    const wit = "tests/dir_math.wit";
+    const wasm = try sp("dir_math.wasm");
+    const wit = try sp("dir_math.wit");
     try writeScratch(wasm, @embedFile("math_50.wasm"));
     defer removeScratch(wasm);
     try cwd().createDir(io, wit, .default_dir); // a .wit that exists but cannot be read
@@ -341,7 +425,7 @@ test "refusal: only an ABSENT .wit is raw; an unreadable one fails the load" {
     try expectNames(&.{"dir_math.wit"});
 
     // Absent: the same bytes with no .wit beside them load raw (WASM names, WASM kinds).
-    const raw = "tests/raw_math.wasm";
+    const raw = try sp("raw_math.wasm");
     try writeScratch(raw, @embedFile("math_50.wasm"));
     defer removeScratch(raw);
     var r = try uwl.Module.import(raw);
@@ -383,8 +467,8 @@ const wide_wit =
 ;
 
 test "limitation: an s32-sized integer literal for an s64 parameter is refused, naming it" {
-    const wasm = "tests/wide_params.wasm";
-    const wit = "tests/wide_params.wit";
+    const wasm = try sp("wide_params.wasm");
+    const wit = try sp("wide_params.wit");
     try writeScratch(wasm, &wide_wasm);
     defer removeScratch(wasm);
     try writeScratch(wit, wide_wit);
@@ -412,8 +496,8 @@ test "limitation: an s32-sized integer literal for an s64 parameter is refused, 
 }
 
 test "limitation: a float literal for an f32 parameter is refused, naming it" {
-    const wasm = "tests/wide_params.wasm";
-    const wit = "tests/wide_params.wit";
+    const wasm = try sp("wide_params.wasm");
+    const wit = try sp("wide_params.wit");
     try writeScratch(wasm, &wide_wasm);
     defer removeScratch(wasm);
     try writeScratch(wit, wide_wit);
@@ -510,8 +594,8 @@ fn afterCb(args: [*c]const uwl.c.uwl_val_t, n: usize, ud: ?*anyopaque) callconv(
 }
 
 test "a failing VOID-import callback stops the WASM at the import" {
-    const wasm = "tests/void_imports.wasm";
-    const wit = "tests/void_imports.wit";
+    const wasm = try sp("void_imports.wasm");
+    const wit = try sp("void_imports.wit");
     try writeScratch(wasm, &void_wasm);
     defer removeScratch(wasm);
     try writeScratch(wit, void_wit);
@@ -539,5 +623,13 @@ test "a failing VOID-import callback stops the WASM at the import" {
                 try std.testing.expect(!after_ran);
             },
         }
+    }
+}
+
+// Last in the file, so last to run: remove this run's scratch folder (HD9).
+test "scratch: this run's scratch folder is removed" {
+    if (scratch_dir) |d| {
+        try cwd().deleteTree(io, d);
+        scratch_dir = null;
     }
 }

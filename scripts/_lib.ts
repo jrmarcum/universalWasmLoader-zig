@@ -10,21 +10,27 @@ export function die(msg: string, code = 1): never {
   process.exit(code);
 }
 
+/** Time limits on every subprocess (review HD5, 2026-11-24): a stall fails loudly, never hangs. */
+export const EXEC_TIMEOUT_MS = 30 * 60_000; // a cold `zig build test` fetches and compiles; minutes
+export const CAPTURE_TIMEOUT_MS = 2 * 60_000; // git queries, ls-remote, fetch
+
 /** Run a command with inherited stdio; a failure exits with the child's code (like `set -e`). */
-export function exec(cmd: string[]): void {
-  let code: number | null;
+export function exec(cmd: string[], timeoutMs = EXEC_TIMEOUT_MS): void {
+  let r: ReturnType<typeof Bun.spawnSync>;
   try {
-    code = Bun.spawnSync({ cmd, stdio: ["inherit", "inherit", "inherit"] }).exitCode;
+    r = Bun.spawnSync({ cmd, stdio: ["inherit", "inherit", "inherit"], timeout: timeoutMs });
   } catch {
     die(`cannot run '${cmd[0]}' — is it installed and on PATH?`);
   }
-  if (code !== 0) process.exit(code ?? 1);
+  if (r.signalCode) die(`'${cmd.join(" ")}' timed out after ${timeoutMs / 1000} s (${r.signalCode})`);
+  if (r.exitCode !== 0) process.exit(r.exitCode ?? 1);
 }
 
-/** Run a command and capture its output; never exits. */
-export function capture(cmd: string[]): { ok: boolean; out: string } {
+/** Run a command and capture its output; never exits. A timeout is a failure (`ok: false`). */
+export function capture(cmd: string[], timeoutMs = CAPTURE_TIMEOUT_MS): { ok: boolean; out: string } {
   try {
-    const r = Bun.spawnSync({ cmd, stdout: "pipe", stderr: "pipe" });
+    const r = Bun.spawnSync({ cmd, stdout: "pipe", stderr: "pipe", timeout: timeoutMs });
+    if (r.signalCode) return { ok: false, out: "" };
     return { ok: r.exitCode === 0, out: r.stdout.toString() };
   } catch {
     return { ok: false, out: "" };

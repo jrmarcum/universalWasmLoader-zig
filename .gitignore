@@ -10,11 +10,20 @@
 # Private, machine-local memory (workspace § Records)
 /cmem/local/
 
+# Review issues: never tracked, so they never reach GitHub (workspace review-process.md § 10, H37)
+/cmem/review-issues.md
+
 # Per-machine Claude Code settings: an allowlist from one machine must never
 # pre-approve commands on another checkout (workspace layout § Repo skeleton)
 /.claude/
+
+# Zig 0.17's project-local package directory (fetched dependencies: the wasmtime SDK)
+/zig-pkg/
 
 # Zig build artifacts
 /.zig-cache/
 /zig-cache/
 /zig-out/
+
+# Per-run test scratch folders (tests/uwl_test.zig; a killed run may leave one)
+/tests/.scratch-*/
