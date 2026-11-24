@@ -42,11 +42,37 @@ function packagePaths(): string[] {
   return paths;
 }
 
-function run(cmd: string[], cwd: string, timeoutMs: number): { code: number; out: string } {
-  const p = Bun.spawnSync(cmd, { cwd, stdout: "pipe", stderr: "pipe", timeout: timeoutMs });
-  const out = p.stdout.toString() + p.stderr.toString();
-  if (p.signalCode) return { code: 124, out: `${out}\n(${cmd[0]} timed out after ${timeoutMs} ms)` };
-  return { code: p.exitCode ?? 1, out };
+/**
+ * Run `cmd` with a time limit that ends its WHOLE process tree (review re-review N1):
+ * a killed `zig build` leaves compiler children behind that keep the temp folder
+ * locked, so on Windows the tree is ended with `taskkill /T /F` while the parent's
+ * PID is still alive.
+ */
+async function run(cmd: string[], cwd: string, timeoutMs: number): Promise<{ code: number; out: string }> {
+  const p = Bun.spawn(cmd, { cwd, stdout: "pipe", stderr: "pipe" });
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    if (process.platform === "win32") {
+      Bun.spawnSync(["taskkill", "/T", "/F", "/PID", String(p.pid)], { stdout: "ignore", stderr: "ignore", timeout: 30_000 });
+    } else {
+      p.kill("SIGKILL");
+    }
+  }, timeoutMs);
+  const [stdout, stderr, exitCode] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+  clearTimeout(timer);
+  const out = stdout + stderr;
+  if (timedOut) return { code: 124, out: `${out}\n(${cmd[0]} timed out after ${timeoutMs} ms; its process tree was ended)` };
+  return { code: exitCode ?? 1, out };
+}
+
+/** Remove the temp folder; never a stack trace — a folder that stays locked is named. */
+function removeWork(dir: string): void {
+  try {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
+  } catch (e) {
+    console.error(`warning: could not remove the temp folder ${dir}: ${e instanceof Error ? e.message : e}`);
+  }
 }
 
 const BUILD_ZIG = `const std = @import("std");
@@ -102,6 +128,9 @@ function fail(msg: string): never {
   throw new Error(msg);
 }
 
+// The build's limit; CONSUMER_CHECK_BUILD_TIMEOUT_MS overrides it (used to rehearse the timeout path).
+const BUILD_TIMEOUT_MS = Number(process.env.CONSUMER_CHECK_BUILD_TIMEOUT_MS ?? 15 * 60_000);
+
 const work = mkdtempSync(join(tmpdir(), "uwl-consumer-check-"));
 let ok = false;
 try {
@@ -119,7 +148,7 @@ try {
   writeFileSync(join(consumer, "src", "main.zig"), MAIN_ZIG);
 
   console.log(`+ zig build   (a consumer of ${packagePaths().length} package paths, in a temp folder)`);
-  const built = run(["zig", "build"], consumer, 15 * 60_000);
+  const built = await run(["zig", "build"], consumer, BUILD_TIMEOUT_MS);
   if (built.code !== 0) {
     console.error(built.out.trim());
     fail(`the consumer does not build (exit ${built.code}) — the package as a user gets it is broken`);
@@ -130,7 +159,7 @@ try {
   }
   cpSync(join(ROOT, "tests", "math_50.wasm"), join(bin, "math_50.wasm"));
   cpSync(join(ROOT, "tests", "math_50.wit"), join(bin, "math_50.wit"));
-  const ran = run([join(bin, "consumer.exe")], bin, 60_000);
+  const ran = await run([join(bin, "consumer.exe")], bin, 60_000);
   if (ran.code !== 0 || !ran.out.includes("add(3, 4) = 7")) {
     console.error(ran.out.trim());
     fail(`the consumer ran with exit ${ran.code}; expected 'add(3, 4) = 7' and exit 0`);
@@ -140,6 +169,6 @@ try {
 } catch (e) {
   console.error(`error: ${e instanceof Error ? e.message : e}`);
 } finally {
-  rmSync(work, { recursive: true, force: true });
+  removeWork(work);
 }
 process.exit(ok ? 0 : 1);
