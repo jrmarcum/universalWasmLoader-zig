@@ -67,11 +67,15 @@ Working tree:
   `v2.0.3-64-g4a5c3cf`). Never regenerate them here — copy a new stamped set from -js (loader-dart
   found `generator.describe` differs per clone). `.gitattributes` pins LF and marks `*.wasm`
   binary, so the bytes the hashes cover are never converted.
-- `build.zig` — compiles the C loader, links wasmtime, stages `wasmtime.dll`, defines the `run`,
-  `test` and `surface` steps and the gate's `-Dsrc` / `-Dtest-root` / `-Dtest-cwd` options.
+- `build.zig` — compiles the C loader, links wasmtime from the lazy package dependency
+  `wasmtime_c_api` (since 2026-11-24, review B4), stages `wasmtime.dll`, exports the named lazy
+  paths `wasmtime.dll` and `wasmtime-LICENSE` for consumers, defines the `run`, `test` and
+  `surface` steps and the gate's `-Dsrc` / `-Dtest-root` / `-Dtest-cwd` options.
 - `scripts/*.ts` — **all tooling, Bun + TypeScript only** ([INDEX.md](INDEX.md) § "Scripting rule"),
   run as `bun scripts/<name>.ts`; no `package.json`, no dependencies (Bun globals + `node:` built-ins).
-  - `fetch-wasmtime.ts` — downloads the wasmtime C API SDK into `vendor/` (gitignored).
+  - `consumer-check.ts` — the package as a user gets it: builds a fresh consumer against
+    exactly `build.zig.zon`'s `.paths` with the README's lines, and runs it (review B4, 2026-11-24).
+  - ~~`fetch-wasmtime.ts`~~ — removed 2026-11-24: the SDK is a Zig package dependency now.
   - `bump-version.ts` / `release.ts` / `publish.ts` — the release toolchain (see "Release / publish
     flow" below).
   - `surface.ts` / `compat.ts` — the compatibility gate (2026-10-26, [compat-gate.md](compat-gate.md));
@@ -85,8 +89,11 @@ Working tree:
   printed tag/push/`gh release` plan (the `gh` step was replaced by an owner item 2026-11-08) and refused a tag not at HEAD; `publish --dry-run` downgraded
   guards to warnings; `fetch-wasmtime.ts` downloaded + extracted v45.0.2 and `zig build run` against
   it printed the expected adder output. The repo never had Deno scripts or config.
-- `vendor/` — wasmtime C API SDK (headers + `libwasmtime.dll.a` + `wasmtime.dll`). **gitignored**;
-  fetched on demand.
+- **The wasmtime C API SDK** — the lazy dependency `wasmtime_c_api` in `build.zig.zon`: the v45.0.2
+  x86_64-mingw release zip, pinned by Zig's package hash `N-V-__8AADPGVQaPhww…`; Zig fetches and
+  verifies it into `zig-pkg/` (gitignored), for this repo's builds and every consumer's. Until
+  2026-11-24 it lived in a gitignored `vendor/` filled by `fetch-wasmtime.ts`, which is why the
+  published package could not be built by a consumer (review B4).
 - `LICENSE` — MIT (Copyright (c) 2026 Jon Marcum), identical to the `-c` port. Listed in
   `build.zig.zon` `paths`; README License section links it.
 - `CLAUDE.md` + `cmem/` — the auto-loaded pointer banner and this portable project memory.
@@ -176,12 +183,10 @@ after the call (until 2026-11-08 the copies leaked, one per string argument per 
 
 ## Build / run flow
 
-- `bun scripts/fetch-wasmtime.ts [VERSION] [PLATFORM]` — fetch the wasmtime C API SDK into
-  `vendor/`. Needs only Bun: `fetch()` downloads (3 retries) and an in-process zip reader (central
-  directory; stored + deflate; no ZIP64; rejects paths escaping `vendor/`) extracts — chosen over
-  shelling out because Windows has no `unzip` and `tar -C C:\…` misreads the drive letter (binaryang
-  trap). Skips if `vendor/<name>/include` exists. The full zip has 232 files (incl. the static `.a`
-  and a `min/` variant); a trimmed 114-file `vendor/` is what this machine had — all 114 byte-identical.
+- **The SDK comes with the build:** the first `zig build` fetches the lazy dependency (network
+  once; afterwards the package cache). No separate fetch step since 2026-11-24.
+- `bun scripts/consumer-check.ts` — the consumer gate (above); green on 2026-11-24, and it refuses
+  the pre-2026-11-24 `build.zig`.
 - `zig build run` — builds + runs `examples/adder.zig`. Expected output:
   ```
   adder(3, 4) = 7
@@ -219,17 +224,24 @@ after the call (until 2026-11-08 the copies leaked, one per string argument per 
   a `.wit` that is a directory; an absent `.wit` → raw. Scratch files go in `tests/` and are
   removed (`git status` clean after every run). § 8's async and http rows are n/a: no async in
   the C API, local files only (C29 item 5 n/a, as -c).
+  **29 tests since 2026-11-24** (review): + three SPEC § 8 "Instance lifecycle" tests through `uwl.c`
+  (singleton twice; a pooled run; a size-2 pool, two concurrent runs) and a last test that removes
+  this run's scratch folder — scratch files live in `tests/.scratch-<pid>/` (gitignored), so two
+  runs never collide.
   **Inverted 2026-11-08** (restored after each, header sha re-checked): the SPEC 3.0.0 header under
   the new suite → `13 passed; 0 skipped; 8 failed.`, exactly the eight loader-level refusals (each
   loads / returns 0 / says "failed to read"); result check deleted → only the S8 test red; `i64`
   sent as s32 → only the typed-argument test red; `setError` a no-op → the nine tests that read
   `lastError()` red.
-- **Build cache on NTFS:** set `ZIG_LOCAL_CACHE_DIR` to a convention path on an NTFS drive (e.g.
-  `C:\zig-cache\uwl-zig`) when the repo sits on exFAT; used for every build on 2026-10-26.
+- **Build cache and package dir on NTFS:** set `ZIG_LOCAL_CACHE_DIR` AND `ZIG_LOCAL_PKG_DIR` to
+  convention paths on an NTFS drive (e.g. `C:\zig-cache\uwl-zig`, `C:\zig-cache\uwl-zig-pkg`) when
+  the repo sits on exFAT. Zig 0.17 renames a fetched package into the project-local `zig-pkg/`, and
+  on exFAT that rename fails (`failed to rename temporary directory … Unexpected`, measured
+  2026-11-24); a failed attempt can leave a bad state that later reads as a hash mismatch.
 - **Testing scripts without touching the repo:** clone into the session scratchpad on `C:` (NTFS) and
   run there: `git -c core.longpaths=true clone -c core.longpaths=true <abs repo path> <dir>` (the
-  scratchpad path is long enough to hit `Filename too long`), then copy `vendor/` in (gitignored, so
-  not cloned). The `-c safe.directory=*` this needed until 2026-10-26 is no longer required — the
+  scratchpad path is long enough to hit `Filename too long`); the SDK arrives with the first
+  `zig build`. The `-c safe.directory=*` this needed until 2026-10-26 is no longer required — the
   system config now covers the workspace folder (ledger C9; a clone worked without it the same day).
   PowerShell 5.1's `Get-FileHash` fails on those long paths; compare trees with a Bun script instead.
 

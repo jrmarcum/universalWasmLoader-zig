@@ -27,7 +27,8 @@ docs and [`cmem/overview.md`](cmem/overview.md) for the project memory.
 - `build.zig` — compiles the loader, links the wasmtime **import** library (not the static archive),
   stages `wasmtime.dll`, defines the `run`, `test` and `surface` steps.
 - `scripts/*.ts` — all tooling is Bun + TypeScript only (`bun scripts/<name>.ts`); no shell scripts.
-  `fetch-wasmtime.ts` fetches the wasmtime C API SDK into `vendor/` (gitignored).
+  The wasmtime C API SDK is a lazy Zig package dependency (`build.zig.zon`, hash-pinned);
+  `consumer-check.ts` builds a fresh consumer of the package as a user gets it.
 - `zig build run` — builds + runs `examples/adder.zig`.
 - `zig build test` — the reference suite (`tests/uwl_test.zig`) over the stamped fixtures in `tests/`.
 - Releases: `bun scripts/bump-version.ts patch|minor|major` runs the compatibility gate

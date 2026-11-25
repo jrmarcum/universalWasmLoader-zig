@@ -66,7 +66,7 @@ does not build an executable — workspace Tooling rule 1, letter H15).
 
 - 🔒 **Every Bun-version notation is the latest installed Bun** (owner, 2026-11-09: "update any
   notations on bun version to the latest installed version always"; the minimum supported Bun
-  too). Measure `bun --version` before writing one: 1.4.4 on 2026-11-09. Here the notations are
+  too). Measure `bun --version` before writing one: 1.4.4 on 2026-11-09, 1.4.5 on 2026-11-24 (pins moved). Here the notations are
   the workflow's `BUN_VERSION` and its two sha256 pins (from Bun's `SHASUMS256.txt`), moved
   together at the session after the owner installs a newer Bun. A DATED test result keeps its
   Bun until that test is re-run. Before 2026-11-09 this repo wrote no Bun version at all (H31's
@@ -87,6 +87,11 @@ H34). When the owner says:
   Release page from the tag, then the publish to the registry — recorded in `cmem/release.md`
   § "Release History" (newest first, a summary of what changed). The level (patch / minor /
   major) is the owner's: ask if it was not given.
+
+**Review words** (workspace review standard, H37): "review" runs all five required classes —
+basic, hardening, licensing, security, privacy — through the fix-and-verify loop on a local review
+branch; "basic review", "hardening review", "licensing review", "security review", "privacy
+review" and "efficiency review" run that one class ([review-process.md](review-process.md)).
 
 Each command includes the one before it, and none goes further than its own word (a "commit"
 never pushes, a "push" never releases). This repo's own gate and merge rules apply at each step.
