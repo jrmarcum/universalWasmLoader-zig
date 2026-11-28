@@ -90,4 +90,8 @@ information").
   four classes empty, hardening one new finding (N1, the consumer gate's timeout cleanup), fixed;
   re-review 2 empty. Full suite on win-x64 at `9394332`: 29/29, the adder lines, surface 120,
   scripts 27/27, consumer gate green, compat green; the creator-side privacy scan clean. The
-  per-finding record stays in the gitignored `review-issues.md`.
+  per-finding record stays in the gitignored `review-issues.md`. The hardening reviewer's
+  reproducers for the findings that wait on the C loader (no guest time / memory limit, the
+  case-sensitive `.wasm` suffix, non-ASCII paths) were moved from the session scratch folder into
+  the gitignored `cmem/local/review-2026-11-24/` on 2026-11-27 (Tooling rule 15); delete them once
+  loader-c has fixed those and they are verified here.

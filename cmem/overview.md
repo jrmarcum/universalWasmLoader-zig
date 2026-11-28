@@ -244,6 +244,16 @@ after the call (until 2026-11-08 the copies leaked, one per string argument per 
   `zig build`. The `-c safe.directory=*` this needed until 2026-10-26 is no longer required — the
   system config now covers the workspace folder (ledger C9; a clone worked without it the same day).
   PowerShell 5.1's `Get-FileHash` fails on those long paths; compare trees with a Bun script instead.
+- **On another machine (the platform checks, from 2026-11-27):** the project drive (exFAT) moves
+  between the test machines; follow the workspace's `cmem/machine-setup.md` — clone FROM the drive
+  onto the machine's own disk and build there (never build on the drive), and read the gitignored
+  `cmem/local/` and `cmem/review-issues.md` from the drive, since a clone does not carry them.
+  Before the move, every cache and work area this project had outside the repository was cleared
+  (all rebuilt by `zig build`); what was where, and how to rebuild it, is in the private
+  `cmem/local/environment.md`. Only `win-x64` is supported today ([platforms.md](platforms.md)),
+  and `build.zig` links only the x86_64-mingw wasmtime SDK, so a failed build on macOS, Linux or
+  arm64 is the matrix's expected `none` row, not a defect to fix on the test machine (how it fails
+  there is not measured yet).
 
 ## Release / publish flow
 
